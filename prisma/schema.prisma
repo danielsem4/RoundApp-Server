@@ -1,0 +1,11 @@
+// Prisma schema for RoundApp Server.
+// Models are added only when an approved feature requires them.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
