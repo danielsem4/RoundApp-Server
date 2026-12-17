@@ -1,12 +1,17 @@
 import { createApp } from './app.js';
 import { EnvValidationError, parseEnv, type Env } from './config/env.js';
+import { createLogger } from './config/logger.js';
 import { createPrismaClient } from './database/prisma.js';
+import { createShutdown } from './shutdown.js';
+
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 function loadEnv(): Env {
   try {
     return parseEnv(process.env);
   } catch (error) {
     if (error instanceof EnvValidationError) {
+      // The logger is configured from the environment, so it does not exist yet.
       console.error(error.message);
       process.exit(1);
     }
@@ -15,32 +20,32 @@ function loadEnv(): Env {
 }
 
 const env = loadEnv();
-const prisma = createPrismaClient(env.DATABASE_URL);
-const app = createApp({ prisma });
+const logger = createLogger(env.LOG_LEVEL);
+const prisma = createPrismaClient({
+  url: env.DATABASE_URL,
+  poolMax: env.DATABASE_POOL_MAX,
+  connectionTimeoutMs: env.DATABASE_CONNECTION_TIMEOUT_MS,
+});
+const app = createApp({
+  prisma,
+  logger,
+  corsOrigins: env.CORS_ORIGINS,
+  swaggerEnabled: env.SWAGGER_ENABLED,
+});
 
 const server = app.listen(env.PORT, () => {
-  console.log(`RoundApp Server listening on port ${String(env.PORT)} (${env.NODE_ENV})`);
+  logger.info({ port: env.PORT, env: env.NODE_ENV }, 'server listening');
 });
 
 server.on('error', (error) => {
-  console.error('Failed to start server:', error);
+  logger.fatal({ err: error }, 'failed to start server');
   process.exit(1);
 });
 
-function shutdown(signal: NodeJS.Signals): void {
-  console.log(`${signal} received, shutting down`);
-  server.close(() => {
-    prisma
-      .$disconnect()
-      .catch((error: unknown) => {
-        console.error('Error while disconnecting from the database:', error);
-        process.exitCode = 1;
-      })
-      .finally(() => {
-        process.exit();
-      });
+const shutdown = createShutdown({ server, prisma, logger, timeoutMs: SHUTDOWN_TIMEOUT_MS });
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.on(signal, () => {
+    void shutdown(signal).then((exitCode) => process.exit(exitCode));
   });
 }
-
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
